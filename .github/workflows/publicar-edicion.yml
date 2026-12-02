@@ -81,8 +81,10 @@ jobs:
           python3 editor/diario.py recoger
 
       - name: Iniciar el modelo local para el contraste
+        id: modelo
         if: steps.pendiente.outputs.generar == 'true' && inputs.modo != 'republicar-edicion-revisada'
         timeout-minutes: 10
+        continue-on-error: true
         run: |
           esperar_ollama() {
             curl -fsS --retry 12 --retry-delay 2 --retry-all-errors --connect-timeout 2 --max-time 4 \
@@ -124,6 +126,8 @@ jobs:
       - name: Contrastar fuentes y preparar la portada
         id: edicion
         if: steps.pendiente.outputs.generar == 'true'
+        env:
+          ESTADO_MODELO: ${{ steps.modelo.outcome }}
         run: |
           if [[ "$MODO" == republicar-edicion-revisada ]]; then
             curl -fsS --retry 3 --max-time 20 -H 'Cache-Control: no-cache' \
@@ -143,7 +147,12 @@ jobs:
               fi
             done
           else
-            python3 editor/edicion_automatica.py editor/.local/????-??-??.json --generar
+            segundos=525
+            if [[ "$ESTADO_MODELO" != success ]]; then
+              echo 'El modelo no arrancó. Se revisan las coincidencias que pueden comprobarse directamente.'
+              segundos=0
+            fi
+            python3 editor/edicion_automatica.py editor/.local/????-??-??.json --segundos "$segundos" --generar
             if [[ ! -s editor/dist/index.html ]]; then
               echo 'Ninguna noticia superó el contraste. Se mantiene la última edición.'
               exit 0
