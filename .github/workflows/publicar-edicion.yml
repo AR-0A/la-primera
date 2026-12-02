@@ -30,19 +30,12 @@ jobs:
     env:
       MODO: ${{ github.event_name == 'schedule' && 'publicar' || inputs.modo }}
       PORTADA: https://ar-0a.github.io/la-primera/
+      MIN_NOTICIAS: '3'
     steps:
       - name: Comprobar si falta la edición de hoy
         id: pendiente
         run: |
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$(TZ=Europe/Madrid date +%H%M)" < '0530' ]]; then
-            echo 'Aún no son las 05:30 en la España peninsular.'
-            exit 0
-          fi
-          if [[ "$MODO" == publicar ]]; then
-            destino="$RUNNER_TEMP/portada-previa.html"
-            curl -fsS --retry 2 --max-time 20 -H 'Cache-Control: no-cache' \
-              "$PORTADA?consulta=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-previa" -o "$destino"
-            publicada=$(python3 - "$destino" <<'PY'
+          cat > "$RUNNER_TEMP/estado_portada.py" <<'PY'
           import re
           import sys
           from datetime import date
@@ -51,16 +44,27 @@ jobs:
           html = Path(sys.argv[1]).read_text(encoding='utf-8')
           match = re.search(r'<time class="fecha-dia" datetime="(\d{4}-\d{2}-\d{2})">', html)
           if not match:
-              raise SystemExit('Falta una fecha de edición válida en la portada pública.')
-          print(date.fromisoformat(match[1]).isoformat())
+              raise SystemExit('Falta una fecha de edición válida.')
+          count = len(re.findall(r'<article class="noticia(?: principal)?"', html))
+          automatic = int('<p class="aviso-contraste">' in html)
+          print(date.fromisoformat(match[1]).isoformat(), count, automatic)
           PY
-            )
+          if [[ "$GITHUB_EVENT_NAME" == schedule && "$(TZ=Europe/Madrid date +%H%M)" < '0530' ]]; then
+            echo 'Aún no son las 05:30 en la España peninsular.'
+            exit 0
+          fi
+          if [[ "$MODO" == publicar ]]; then
+            destino="$RUNNER_TEMP/portada-previa.html"
+            curl -fsS --retry 2 --max-time 20 -H 'Cache-Control: no-cache' \
+              "$PORTADA?consulta=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-previa" -o "$destino"
+            read -r publicada cantidad automatica < <(python3 "$RUNNER_TEMP/estado_portada.py" "$destino")
             hoy=$(TZ=Europe/Madrid date +%F)
-            if [[ "$publicada" > "$hoy" || "$publicada" == "$hoy" ]]; then
+            if [[ "$publicada" > "$hoy" ]] ||
+               [[ "$publicada" == "$hoy" && ( "$automatica" == 0 || "$cantidad" -ge "$MIN_NOTICIAS" ) ]]; then
               echo "La portada ya muestra la edición del $publicada."
               exit 0
             fi
-            echo "Falta la edición del $hoy. La portada actual es del $publicada."
+            echo "La edición del $hoy sigue pendiente o tiene una selección breve. Portada actual: $publicada, $cantidad noticias."
           fi
           echo 'generar=true' >> "$GITHUB_OUTPUT"
 
@@ -121,25 +125,11 @@ jobs:
         id: edicion
         if: steps.pendiente.outputs.generar == 'true'
         run: |
-          fecha_portada() {
-            python3 - "$1" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
-
-          page = Path(sys.argv[1]).read_text(encoding='utf-8')
-          match = re.search(r'<time class="fecha-dia" datetime="(\d{4}-\d{2}-\d{2})">', page)
-          if not match:
-              raise SystemExit('Falta una fecha de edición válida.')
-          print(match[1])
-          PY
-          }
-
           if [[ "$MODO" == republicar-edicion-revisada ]]; then
             curl -fsS --retry 3 --max-time 20 -H 'Cache-Control: no-cache' \
               "$PORTADA?consulta=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-final" -o "$RUNNER_TEMP/portada-publica.html"
-            publicada=$(fecha_portada "$RUNNER_TEMP/portada-publica.html")
-            inicial=$(fecha_portada index.html)
+            read -r publicada _ _ < <(python3 "$RUNNER_TEMP/estado_portada.py" "$RUNNER_TEMP/portada-publica.html")
+            read -r inicial _ _ < <(python3 "$RUNNER_TEMP/estado_portada.py" index.html)
             hoy=$(TZ=Europe/Madrid date +%F)
             if [[ "$inicial" < "$publicada" || "$inicial" > "$hoy" ]]; then
               echo 'La edición preparada está fuera del intervalo de publicación. Se mantiene la portada.'
@@ -164,10 +154,11 @@ jobs:
             fi
             curl -fsS --retry 3 --max-time 20 -H 'Cache-Control: no-cache' \
               "$PORTADA?consulta=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-final" -o "$RUNNER_TEMP/portada-publica.html"
-            publicada=$(fecha_portada "$RUNNER_TEMP/portada-publica.html")
-            nueva=$(fecha_portada editor/dist/index.html)
-            if [[ "$nueva" < "$publicada" || "$nueva" == "$publicada" ]]; then
-              echo 'La web ya tiene una edición con esa fecha o posterior. Se mantiene.'
+            read -r publicada cantidad automatica < <(python3 "$RUNNER_TEMP/estado_portada.py" "$RUNNER_TEMP/portada-publica.html")
+            read -r nueva seleccion _ < <(python3 "$RUNNER_TEMP/estado_portada.py" editor/dist/index.html)
+            if [[ "$nueva" < "$publicada" ]] ||
+               [[ "$nueva" == "$publicada" && ( "$automatica" == 0 || "$cantidad" -ge "$MIN_NOTICIAS" || "$seleccion" -le "$cantidad" ) ]]; then
+              echo 'La portada actual tiene prioridad. Se mantiene la edición publicada.'
               exit 0
             fi
             mv -- editor/dist publicacion
