@@ -1,6 +1,6 @@
 const scope = new URL(self.registration.scope);
 const prefix = 'la-primera-' + scope.pathname + '-';
-const cacheName = prefix + '414f2b5b9f998307';
+const cacheName = prefix + '0f1a8d6d4380bf5a';
 const assets = ["index.html", "icon-192.png", "icon-512.png", "manifest.webmanifest"];
 
 self.addEventListener('install', (event) => {
